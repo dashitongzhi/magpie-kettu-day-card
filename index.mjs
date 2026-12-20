@@ -112,13 +112,15 @@ export function priceFor(modelName) {
   if (MODEL_PRICE_CACHE.has(key)) return MODEL_PRICE_CACHE.get(key);
 
   const tryKeys = [key];
-  // Alias commonly observed short names in Kettu
-  if (key === "gemini-helium") tryKeys.push("gemini-4-helium");
+  // Alias commonly observed short/prefixed names in Kettu and Magpie models.dev
+  if (key === "gemini-helium" || key === "gemini-4-helium") {
+    tryKeys.push("gemini-helium", "gemini-4-helium", "gemini-4-helium-eap");
+  }
   if (key === "gemini-neon") tryKeys.push("gemini-4-neon");
   if (key === "gemini-carbon") tryKeys.push("gemini-4-carbon");
   if (key === "gemini-hydrogen") tryKeys.push("gemini-4-hydrogen");
 
-  // Strip routing/effort/variant suffixes (mirrors Kettu #7246 fix)
+// Strip routing/effort/variant suffixes (mirrors Kettu #7246 fix)
   let cur = key;
   for (let pass = 0; pass < 3; pass++) {
     let changed = false;
@@ -129,6 +131,11 @@ export function priceFor(modelName) {
     }
     if (cur.startsWith("codex-")) {
       cur = cur.slice(6);
+      tryKeys.push(cur);
+      changed = true;
+    }
+    if (cur.startsWith("sn-")) {
+      cur = cur.slice(3);
       tryKeys.push(cur);
       changed = true;
     }
@@ -147,9 +154,26 @@ export function priceFor(modelName) {
     if (!changed) break;
   }
 
-  // Handle dotted vs dashed versions (e.g., m3-1 -> m3.1)
+  // Handle provider-prefixed gateway aliases (e.g. maas-api-antdigital-deepseek-v4.1-flash-1214)
+  for (const k of [...tryKeys]) {
+    const dsIdx = k.indexOf("deepseek-");
+    if (dsIdx > 0) tryKeys.push(k.slice(dsIdx));
+  }
+
+  // Handle dotted vs dashed versions (e.g., m3-1 -> m3.1, v4-1 -> v4.1)
   for (const k of [...tryKeys]) {
     if (/-(\d+)-(\d+)/.test(k)) tryKeys.push(k.replace(/-(\d+)-(\d+)/g, "-$1.$2"));
+    if (/v(\d+)-(\d+)/.test(k)) tryKeys.push(k.replace(/v(\d+)-(\d+)/g, "v$1.$2"));
+  }
+
+  // Handle short/prefixed aliases observed in Kettu and Magpie models.dev
+  for (const k of [...tryKeys]) {
+    if (k === "gemini-helium" || k === "gemini-4-helium") {
+      tryKeys.push("gemini-helium", "gemini-4-helium", "gemini-4-helium-eap");
+    }
+    if (k === "gemini-neon") tryKeys.push("gemini-4-neon");
+    if (k === "gemini-carbon") tryKeys.push("gemini-4-carbon");
+    if (k === "gemini-hydrogen") tryKeys.push("gemini-4-hydrogen");
   }
 
   let found = null;

@@ -19,24 +19,43 @@
 ## 特性
 - **完整复用官方小票 UI**：日 / 周 / 月 / 全部切换、20 种背景与自定义图片、`Day Mono` 字体、双击/滚轮缩放、复制图片、保存 PNG。
 - **多账号开关**：勾选合并（如 `ANTIGRAVITY` / `CODEX`），取消勾选则按 `ANTIGRAVITY (ADMIN)`、`CODEX (PLUS-9)` 等独立拆分。
-- **变体模型价格匹配**：内置 `Kettu dev` 最新 `prices.json`（`2026-12-19`）与变体后缀剥离（`auto-`、`codex-`、`-medium/-high/-tiered-high` 等），自动读取 Magpie 汇率缓存支持 USD / CNY 切换。
+- **变体模型价格匹配与未收录说明**：
+  - 内置 `Kettu dev` 最新 `prices.json`（`2026-12-19`，共 1,943 个模型）；
+  - 自动剥离变体与路由前后缀（`auto-`、`codex-`、`sn-`、`-medium/-high/-tiered-high`、`maas-api-*` 等）；
+  - **`gemini-4-helium` 价格映射说明**：`prices.json` 中已收录同价的 `gemini-helium` 与 `gemini-4-helium-eap`（均为输入 `$1.50 / 1M`、输出 `$7.50 / 1M`、缓存读 `$0.075 / 1M`，与 Magpie `models.json` 中 `google/gemini-helium` 一致），插件已将 `gemini-4-helium` 显式映射至该官方单价，不再误记为「无价格」；
+  - 仍未在价格表收录的私有/中转/免费模型（如 `gpt-6.3-reverse`、`hy4flash-free`、`sn-sensenova-*`）会如实计入「无价格」计数，不虚构单价。
 - **严格只读与隐私保护**：绝不修改 Kettu 的 `app.asar` 或数据库，不读取对话正文、API Key 或账号凭据。
 
-## 安装到本地 Magpie
+## 安装方式
+
+### 方式 1：Magpie 图形界面（推荐）
+1. 打开 **Magpie → 设置 → 插件 → 发现 → 非官方（GitHub）**，搜索 `magpie-kettu-day-card` 或「全量每日用量卡」直接点击安装（仓库已配置 `magpie-plugin` topic，等待 GitHub 搜索索引刷新后即出现）；
+2. 或直接在 **插件 → 已安装** 点击「从 GitHub / 本地路径添加」，填入：
+   - `github:dashitongzhi/magpie-kettu-day-card`
+
+### 方式 2：命令行安装
 
 ```sh
+# 从 GitHub 安装（任何设备通用）
 magpie plugin add github:dashitongzhi/magpie-kettu-day-card
-# 或本地目录（示例）：
-magpie plugin add /path/to/magpie-kettu-day-card
+
+# macOS 未把 magpie 加入 PATH 时，直接调用 App 内置 CLI：
+/Applications/magpie.app/Contents/MacOS/magpie plugin add github:dashitongzhi/magpie-kettu-day-card
+
+# 若已在本地拉取了源码目录，也可直接添加本地路径：
+/Applications/magpie.app/Contents/MacOS/magpie plugin add /path/to/magpie-kettu-day-card
 ```
 
-卸载：
+### 卸载
 
 ```sh
 magpie plugin rm github:dashitongzhi/magpie-kettu-day-card
 ```
 
+### 打开使用
+安装后重启或刷新一下 Magpie 窗口，在左侧边栏 **「插件 → 全量每日用量卡」** 即可查看。如果之前装过官方原版 **「每日用量卡」**（`@magpie-community/page-day-card`），可在插件页按需停用或保留并存。
+
 ## 许可与致谢
-- 代码以 MIT 许可发布；基于 [`@magpie-community/page-day-card`](https://github.com/magpie-community/plugins/tree/main/packages/day-card)。
+- 代码以 [MIT](./LICENSE) 许可发布；基于 [`@magpie-community/page-day-card`](https://github.com/magpie-community/plugins/tree/main/packages/day-card)。
 - 原版品牌资产声明保留在 [NOTICE](./NOTICE)。
 - 默认本地服务端口为 `43839`（可在插件选项 `port` 修改）。
