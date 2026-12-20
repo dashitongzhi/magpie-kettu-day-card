@@ -36,7 +36,7 @@
   },
   "magpie": {
     "name": "全量每日用量卡 (含 Kettu)",
-    "icon": "https://raw.githubusercontent.com/dashitongzhi/magpie-kettu-day-card/main/page/icon.svg",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMWYxZDIwIiBzdHJva2Utd2lkdGg9IjEuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cmVjdCB3aWR0aD0iMTYiIGhlaWdodD0iMTYiIHJ4PSI0IiBmaWxsPSIjZjdmNGVkIiBzdHJva2U9Im5vbmUiLz48cGF0aCBkPSJNMy41IDEuOGg5djEyLjRsLTEuNS0xLTEuNSAxLTEuNS0xLTEuNSAxLTEuNS0xLTEuNSAxeiIvPjxwYXRoIGQ9Ik01LjggNWg0LjRNNS44IDcuNmg0LjRNNS44IDEwLjJoMi40Ii8+PC9zdmc+Cg==",
     "summary": {
       "zh": "基于官方 @magpie-community/page-day-card 改造：只读聚合 Magpie 网关日志（含归档）、Kettu 多账号隔离目录 (~/.kettu/agents/*)、默认 CLI 目录与 Kettu usage.db，自动去重生成日/周/月/全部 AI 账单小票。",
       "en": "Based on @magpie-community/page-day-card: read-only unified AI receipt card merging Magpie gateway logs, Kettu isolated agent dirs (~/.kettu/agents/*), default CLI dirs, and Kettu usage.db with deduplication."

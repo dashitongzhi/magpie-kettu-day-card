@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { extname, join, normalize, resolve } from "node:path";
+import { extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { Database } from "bun:sqlite";
 import { fileURLToPath } from "node:url";
 import { scanKettuAgentDirs } from "./lib/kettu-dirs.mjs";
@@ -861,7 +861,8 @@ function readBody(req, maxBytes = 1024 * 1024) {
 function serveStatic(res, relPath, port) {
   const clean = normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, "");
   const full = resolve(PAGE_DIR, clean);
-  if (!full.startsWith(PAGE_DIR + "/") && full !== PAGE_DIR) {
+  const rel = relative(PAGE_DIR, full);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     res.statusCode = 403;
     res.end("forbidden");
     return;
