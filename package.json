@@ -1,0 +1,66 @@
+{
+  "name": "magpie-kettu-day-card",
+  "version": "0.1.0",
+  "description": "Based on @magpie-community/page-day-card (MIT): draws a unified day, week, month or all-time AI usage receipt card merging Magpie gateway logs, Kettu isolated agent dirs (~/.kettu/agents/*), default CLI dirs, and Kettu usage.db (strictly read-only).",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "lib",
+    "page",
+    "README.md",
+    "NOTICE"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-page",
+    "kettu",
+    "usage",
+    "tokens",
+    "cost",
+    "card"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dashitongzhi/magpie-kettu-day-card.git"
+  },
+  "homepage": "https://github.com/dashitongzhi/magpie-kettu-day-card#readme",
+  "bugs": {
+    "url": "https://github.com/dashitongzhi/magpie-kettu-day-card/issues"
+  },
+  "engines": {
+    "magpie": ">=0.1.3427"
+  },
+  "magpie": {
+    "name": "全量每日用量卡 (含 Kettu)",
+    "summary": {
+      "zh": "基于官方 @magpie-community/page-day-card 改造：只读聚合 Magpie 网关日志（含归档）、Kettu 多账号隔离目录 (~/.kettu/agents/*)、默认 CLI 目录与 Kettu usage.db，自动去重生成日/周/月/全部 AI 账单小票。",
+      "en": "Based on @magpie-community/page-day-card: read-only unified AI receipt card merging Magpie gateway logs, Kettu isolated agent dirs (~/.kettu/agents/*), default CLI dirs, and Kettu usage.db with deduplication."
+    },
+    "options": {
+      "port": 43839,
+      "source": "all",
+      "groupProfiles": true
+    },
+    "page": {
+      "title": "All Usage Day Card",
+      "titles": {
+        "zh": "全量每日用量卡",
+        "zh-TW": "全量每日用量卡",
+        "ja": "全量 1日の使用量カード",
+        "de": "Gesamt-Tageskarte"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 43839,
+        "option": "port"
+      }
+    },
+    "permissions": [
+      "usage:day"
+    ]
+  }
+}
