@@ -131,6 +131,136 @@
     if (typeof opts.currency === "string" && opts.currency) st.currency = opts.currency;
   }
 
+  function addTotals(dst, src) {
+    dst.calls = (Number(dst.calls) || 0) + (Number(src.calls) || 0);
+    dst.errors = (Number(dst.errors) || 0) + (Number(src.errors) || 0);
+    dst.input = (Number(dst.input) || 0) + (Number(src.input) || 0);
+    dst.output = (Number(dst.output) || 0) + (Number(src.output) || 0);
+    dst.cacheRead = (Number(dst.cacheRead) || 0) + (Number(src.cacheRead) || 0);
+    dst.cacheWrite = (Number(dst.cacheWrite) || 0) + (Number(src.cacheWrite) || 0);
+    dst.reasoning = (Number(dst.reasoning) || 0) + (Number(src.reasoning) || 0);
+    dst.cost = (Number(dst.cost) || 0) + (Number(src.cost) || 0);
+    dst.unpriced = (Number(dst.unpriced) || 0) + (Number(src.unpriced) || 0);
+    dst.cacheUnknown = (Number(dst.cacheUnknown) || 0) + (Number(src.cacheUnknown) || 0);
+  }
+
+  function normAgentId(id) {
+    const s = String(id || "").toLowerCase();
+    if (s === "agy") return "antigravity";
+    if (s === "claude") return "claude-code";
+    return s;
+  }
+
+  function mergeDayWithDelta(base, delta, curPref) {
+    if (!base) return delta;
+    const out = JSON.parse(JSON.stringify(base));
+    if (curPref === "usd" || curPref === "cny") {
+      out.currency = curPref;
+    }
+    if (!delta || (!delta.calls && (!Array.isArray(delta.days) || delta.days.length === 0))) {
+      return out;
+    }
+    // Keep official span dates; if "all" and delta is earlier, widen from.
+    if (out.from && delta.from && delta.calls > 0 && delta.from < out.from) {
+      out.from = delta.from;
+    }
+    // Merge top-level totals
+    addTotals(out, delta);
+
+    // Merge icons without overwriting official icons
+    out.icons = out.icons && typeof out.icons === "object" ? out.icons : {};
+    if (delta.icons && typeof delta.icons === "object") {
+      for (const [k, v] of Object.entries(delta.icons)) {
+        if (!out.icons[k]) out.icons[k] = v;
+      }
+    }
+
+    // Merge agents & their models (keeping up to 12 models per agent, matching official usageapi.DayModels)
+    const agents = Array.isArray(out.agents) ? out.agents : [];
+    const byId = new Map();
+    for (const ag of agents) {
+      const exact = String(ag.id || "").toLowerCase();
+      if (exact) byId.set(exact, ag);
+      const norm = normAgentId(ag.id);
+      if (norm && !byId.has(norm)) byId.set(norm, ag);
+    }
+    for (const dag of (delta.agents || [])) {
+      const key = normAgentId(dag.id);
+      let target = byId.get(key);
+      if (!target) {
+        target = {
+          id: dag.id,
+          name: dag.name,
+          icon: dag.icon,
+          calls: 0, errors: 0, input: 0, output: 0,
+          cacheRead: 0, cacheWrite: 0, reasoning: 0,
+          cost: 0, unpriced: 0, cacheUnknown: 0,
+          models: [],
+          moreModels: 0,
+        };
+        agents.push(target);
+        byId.set(key, target);
+      }
+      addTotals(target, dag);
+      const models = Array.isArray(target.models) ? target.models : [];
+      const mByKey = new Map();
+      for (const m of models) {
+        mByKey.set(String(m.model || "").toLowerCase(), m);
+      }
+      for (const dm of (dag.models || [])) {
+        const mk = String(dm.model || "").toLowerCase();
+        let tm = mByKey.get(mk);
+        if (!tm) {
+          tm = {
+            model: dm.model,
+            provider: dm.provider || "",
+            providerName: dm.providerName || "",
+            icon: dm.icon || "",
+            calls: 0, errors: 0, input: 0, output: 0,
+            cacheRead: 0, cacheWrite: 0, reasoning: 0,
+            cost: 0, unpriced: 0, cacheUnknown: 0,
+          };
+          models.push(tm);
+          mByKey.set(mk, tm);
+        }
+        addTotals(tm, dm);
+      }
+      models.sort((a, b) => (b.cost - a.cost) || (b.calls - a.calls));
+      if (models.length > 12) {
+        target.moreModels = (Number(target.moreModels) || 0) + (models.length - 12);
+        target.models = models.slice(0, 12);
+      } else {
+        target.models = models;
+      }
+    }
+    agents.sort((a, b) => (b.cost - a.cost) || (b.calls - a.calls));
+    if (agents.length > 12) {
+      out.moreAgents = (Number(out.moreAgents) || 0) + (agents.length - 12);
+      out.agents = agents.slice(0, 12);
+    } else {
+      out.agents = agents;
+    }
+
+    // Merge daily counts up to out.date (for streak, active days, and average)
+    const dayMap = new Map();
+    for (const d of (out.days || [])) {
+      dayMap.set(d.date, { ...d });
+    }
+    for (const dd of (delta.days || [])) {
+      if (out.date && dd.date > out.date) continue;
+      const cur = dayMap.get(dd.date);
+      if (cur) {
+        cur.calls = (Number(cur.calls) || 0) + (Number(dd.calls) || 0);
+        cur.tokens = (Number(cur.tokens) || 0) + (Number(dd.tokens) || 0);
+        cur.cost = (Number(cur.cost) || 0) + (Number(dd.cost) || 0);
+      } else {
+        dayMap.set(dd.date, { ...dd });
+      }
+    }
+    out.days = [...dayMap.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    return out;
+  }
+
   let optionsCache = {};
   const api = {
     get theme() { return theme; },
@@ -181,11 +311,22 @@
     },
     async read(name, params = {}) {
       if (name === "usage:day") {
+        const cur = globalThis.__kettuCardState?.currency || "auto";
         const q = new URLSearchParams();
         if (params.date) q.set("date", params.date);
         if (params.from) q.set("from", params.from);
         if (params.tz) q.set("tz", params.tz);
-        const cur = globalThis.__kettuCardState?.currency || "auto";
+        if (hasParent) {
+          try {
+            const [official, delta] = await Promise.all([
+              callParent("read", { name: "usage:day", params }, 30000),
+              readJson(`api/kettu-delta?${q.toString()}`).catch(() => null),
+            ]);
+            if (official && typeof official === "object") {
+              return mergeDayWithDelta(official, delta, cur);
+            }
+          } catch {}
+        }
         q.set("source", "all");
         q.set("groupProfiles", "1");
         q.set("currency", cur);

@@ -541,6 +541,160 @@ function loadRowsFromDirs(tz, includeDefaults) {
   return data;
 }
 
+let cachedDeltaScan = { key: null, data: null };
+
+function loadKettuIsolatedDeltaRows(tz) {
+  const home = homedir();
+  const dirRes = scanKettuAgentDirs({ includeDefaults: false });
+  const liveSig = fileSig(join(home, ".config", "magpie", "usage.jsonl"));
+  const archDir = join(home, ".config", "magpie", "usage-archive");
+  let archSig = "";
+  try {
+    if (existsSync(archDir)) {
+      archSig = fileSig(archDir);
+    }
+  } catch { /* ignore */ }
+  const dirSig = dirRes.profiles.map((p) => `${p.agentId}:${p.files}:${p.rows}`).join(",");
+  const key = `delta|${tz}|${liveSig}|${archSig}|${dirSig}`;
+  if (cachedDeltaScan.key === key && cachedDeltaScan.data) {
+    return cachedDeltaScan.data;
+  }
+
+  // Deduplicate Kettu isolated calls that were already routed through Magpie's gateway
+  // (and therefore already counted in Magpie's official `usage:day` response).
+  const gwRes = scanMagpieGateway({ includeArchive: true });
+  const gwSig = new Map();
+  for (let i = 0; i < gwRes.rows.length; i++) {
+    const r = gwRes.rows[i];
+    const base = String(r.agent_id || "").split("~")[0];
+    const sig = `${base}|${(Number(r.input) || 0) + (Number(r.cache_read) || 0)}|${Number(r.output) || 0}`;
+    gwSig.set(sig, (gwSig.get(sig) || 0) + 1);
+  }
+
+  const deltaRows = [];
+  let dedupedViaGw = 0;
+  for (let i = 0; i < dirRes.rows.length; i++) {
+    const r = dirRes.rows[i];
+    const base = String(r.agent_id || "").split("~")[0];
+    const sig = `${base}|${(Number(r.input) || 0) + (Number(r.cache_read) || 0)}|${Number(r.output) || 0}`;
+    const cnt = gwSig.get(sig) || 0;
+    if (cnt > 0) {
+      if (cnt === 1) gwSig.delete(sig);
+      else gwSig.set(sig, cnt - 1);
+      dedupedViaGw += 1;
+      continue;
+    }
+    deltaRows.push(r);
+  }
+
+  const data = bucketRowsByDate(deltaRows, tz, {
+    profiles: dirRes.profiles,
+    deltaStats: {
+      totalIsolated: dirRes.rows.length,
+      dedupedViaGw,
+      addedDelta: deltaRows.length,
+    },
+  });
+  cachedDeltaScan = { key, data };
+  return data;
+}
+
+export function queryKettuDelta({
+  date = "",
+  from = "",
+  tz = "",
+  groupProfiles = true,
+} = {}) {
+  const zone = tz || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const today = formatDateInZone(Date.now(), zone);
+  const endDate = date || today;
+  const loaded = loadKettuIsolatedDeltaRows(zone);
+
+  const firstDate = from === "all"
+    ? (loaded.dates.find((d) => d <= endDate) || endDate)
+    : (from || endDate);
+
+  const totals = emptyTotals();
+  const agentMap = new Map();
+  const days = [];
+
+  for (const d of loaded.dates) {
+    if (d > endDate) break;
+    const bucket = loaded.byDate.get(d);
+    if (!bucket) continue;
+    days.push({
+      date: d,
+      calls: bucket.calls,
+      tokens: bucket.tokens,
+      cost: bucket.cost,
+    });
+    if (d < firstDate) continue;
+    for (const { row, pricedInfo } of bucket.rows) {
+      addTotals(totals, row, pricedInfo);
+      const rawId = String(row.agent_id || "");
+      const baseId = rawId.split("~")[0];
+      const keyId = groupProfiles ? baseId : rawId;
+      let ag = agentMap.get(keyId);
+      if (!ag) {
+        ag = {
+          id: keyId,
+          name: displayAgentName(keyId, groupProfiles),
+          icon: iconKeyForAgent(baseId),
+          ...emptyTotals(),
+          modelMap: new Map(),
+        };
+        agentMap.set(keyId, ag);
+      }
+      addTotals(ag, row, pricedInfo);
+      const mName = String(row.model || "unknown").trim() || "unknown";
+      let mod = ag.modelMap.get(mName);
+      if (!mod) {
+        mod = {
+          model: mName,
+          provider: row.provider || "",
+          providerName: row.provider || "",
+          icon: iconKeyForModel(mName),
+          ...emptyTotals(),
+        };
+        ag.modelMap.set(mName, mod);
+      }
+      addTotals(mod, row, pricedInfo);
+    }
+  }
+
+  const agents = [...agentMap.values()].map((ag) => {
+    const models = [...ag.modelMap.values()].sort((a, b) => (b.cost - a.cost) || (b.calls - a.calls));
+    const { modelMap, ...rest } = ag;
+    return {
+      ...rest,
+      models,
+    };
+  }).sort((a, b) => (b.cost - a.cost) || (b.calls - a.calls));
+
+  const icons = {};
+  for (const ag of agents) {
+    if (ag.icon && ICONS[ag.icon]) icons[ag.icon] = ICONS[ag.icon];
+    for (const m of ag.models) {
+      if (m.icon && ICONS[m.icon]) icons[m.icon] = ICONS[m.icon];
+    }
+  }
+
+  return {
+    from: firstDate,
+    date: endDate,
+    today,
+    ...totals,
+    agents,
+    days,
+    icons,
+    _meta: {
+      source: "kettu-delta",
+      deltaStats: loaded.deltaStats,
+      pricesAsOf: PRICES.asOf || "",
+    },
+  };
+}
+
 export function queryKettuSpan({
   dbPath,
   date = "",
@@ -784,6 +938,23 @@ export async function start(options = {}) {
         return;
       }
       sendJson(req, res, 200, readSavedOptions());
+      return;
+    }
+    if (u.pathname === "/api/kettu-delta") {
+      try {
+        const date = u.searchParams.get("date") || "";
+        const from = u.searchParams.get("from") || "";
+        const tz = u.searchParams.get("tz") || "";
+        const groupProfiles = u.searchParams.has("groupProfiles")
+          ? u.searchParams.get("groupProfiles") !== "0" && u.searchParams.get("groupProfiles") !== "false"
+          : options.groupProfiles !== false;
+        sendJson(req, res, 200, queryKettuDelta({ date, from, tz, groupProfiles }));
+      } catch (err) {
+        sendJson(req, res, 500, {
+          error: err.message || String(err),
+          code: err.code || "ERR",
+        });
+      }
       return;
     }
     if (u.pathname === "/api/day") {
