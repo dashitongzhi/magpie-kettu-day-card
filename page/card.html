@@ -128,9 +128,7 @@
     if (!opts || typeof opts !== "object") return;
     const st = globalThis.__kettuCardState;
     if (!st) return;
-    if (typeof opts.source === "string" && opts.source) st.source = opts.source;
     if (typeof opts.currency === "string" && opts.currency) st.currency = opts.currency;
-    if (typeof opts.groupProfiles === "boolean") st.groupProfiles = opts.groupProfiles;
   }
 
   let optionsCache = {};
@@ -187,11 +185,9 @@
         if (params.date) q.set("date", params.date);
         if (params.from) q.set("from", params.from);
         if (params.tz) q.set("tz", params.tz);
-        const mode = globalThis.__kettuCardState?.source || "all";
-        const group = globalThis.__kettuCardState?.groupProfiles ?? true;
-        const cur = globalThis.__kettuCardState?.currency || "usd";
-        q.set("source", mode);
-        q.set("groupProfiles", group ? "1" : "0");
+        const cur = globalThis.__kettuCardState?.currency || "auto";
+        q.set("source", "all");
+        q.set("groupProfiles", "1");
         q.set("currency", cur);
         return await readJson(`api/day?${q.toString()}`);
       }
@@ -245,12 +241,10 @@
 <style>
   html[data-magpie-wall], html[data-magpie-wall] > body { background: transparent; }
   .kettu-opts-wrap { position: relative; }
-  #kettu-opts-pop { position: absolute; z-index: 3; top: calc(100% + 4px); right: 0; width: 256px; padding: 12px; display: flex; flex-direction: column; gap: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, .18); transform-origin: top right; transition: opacity .16s cubic-bezier(.23, 1, .32, 1), transform .16s cubic-bezier(.23, 1, .32, 1); }
+  #kettu-opts-pop { position: absolute; z-index: 3; top: calc(100% + 4px); right: 0; width: 176px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, .18); transform-origin: top right; transition: opacity .16s cubic-bezier(.23, 1, .32, 1), transform .16s cubic-bezier(.23, 1, .32, 1); }
   #kettu-opts-pop[hidden] { display: none; }
-  #kettu-opts-pop .opt-row { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  #kettu-opts-pop .opt-row { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
   #kettu-opts-pop select { font: inherit; font-size: 12px; color: var(--fg); background: var(--pane); border: 1px solid var(--line); border-radius: 7px; padding: 4px 8px; width: 100%; }
-  #kettu-opts-pop label.opt-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg); cursor: pointer; user-select: none; }
-  #kettu-opts-pop input[type="checkbox"] { margin: 0; accent-color: var(--fg); }
 </style>
 <script src="fonts.js"></script>
 <script src="icons.js"></script>
@@ -290,27 +284,18 @@
     <button type="button" id="copy" data-t="copy" disabled>Copy image</button>
     <button type="button" id="save" data-t="save" disabled>Save PNG</button>
     <div class="kettu-opts-wrap">
-      <button type="button" class="step" id="kettu-opts-btn" aria-haspopup="dialog" aria-expanded="false" aria-label="Aggregation options" title="聚合设置" style="display:inline-flex;align-items:center;justify-content:center">
+      <button type="button" class="step" id="kettu-opts-btn" aria-haspopup="dialog" aria-expanded="false" aria-label="Currency options" title="显示货币" style="display:inline-flex;align-items:center;justify-content:center">
         <svg viewBox="0 0 16 16" aria-hidden="true" style="stroke:none;fill:currentColor"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>
       </button>
-      <div id="kettu-opts-pop" role="dialog" aria-label="Aggregation options" hidden>
+      <div id="kettu-opts-pop" role="dialog" aria-label="Currency options" hidden>
         <div class="opt-row">
-          <span>数据源（严格只读去重）</span>
-          <select id="kettu-source" aria-label="Usage data source">
-            <option value="all">全部用量（网关 + Kettu + 默认目录）</option>
-            <option value="kettu-dirs">仅 Kettu 隔离目录 (~/.kettu/agents/*)</option>
-            <option value="all-dirs">隔离目录 + 默认 CLI 目录</option>
-            <option value="merged">仅 Kettu usage.db（日志优先）</option>
-          </select>
-        </div>
-        <div class="opt-row">
-          <span>显示货币</span>
+          <span>显示金额</span>
           <select id="kettu-currency" aria-label="Currency">
+            <option value="auto">跟随 Magpie</option>
             <option value="usd">USD ($)</option>
             <option value="cny">CNY (¥)</option>
           </select>
         </div>
-        <label class="opt-check"><input type="checkbox" id="kettu-group" checked> 合并多账号 (<code>~profile</code>)</label>
       </div>
     </div>
   </div>
@@ -319,26 +304,20 @@
 <main id="main"><canvas id="card"></canvas></main>
 <script>
 (() => {
-  const key = "kettu-day-card:prefs:v2";
+  const key = "kettu-day-card:prefs:v3";
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(key) || "{}"); } catch {}
   const st = {
-    source: saved.source || "all",
-    groupProfiles: saved.groupProfiles !== false,
-    currency: saved.currency || "usd",
+    currency: saved.currency || "auto",
   };
   globalThis.__kettuCardState = st;
 
   const btn = document.getElementById("kettu-opts-btn");
   const pop = document.getElementById("kettu-opts-pop");
-  const srcEl = document.getElementById("kettu-source");
   const curEl = document.getElementById("kettu-currency");
-  const grpEl = document.getElementById("kettu-group");
 
   function syncUI() {
-    srcEl.value = st.source;
-    curEl.value = st.currency;
-    grpEl.checked = st.groupProfiles;
+    curEl.value = st.currency === "usd" || st.currency === "cny" ? st.currency : "auto";
   }
   globalThis.__kettuSyncOptsUI = syncUI;
   syncUI();
@@ -363,17 +342,11 @@
   async function persistAndReload() {
     try { localStorage.setItem(key, JSON.stringify(st)); } catch {}
     try {
-      await globalThis.magpie.options.set({
-        source: st.source,
-        currency: st.currency,
-        groupProfiles: st.groupProfiles,
-      });
+      await globalThis.magpie.options.set({ currency: st.currency });
     } catch {}
     location.reload();
   }
-  srcEl.addEventListener("change", () => { st.source = srcEl.value; persistAndReload(); });
   curEl.addEventListener("change", () => { st.currency = curEl.value; persistAndReload(); });
-  grpEl.addEventListener("change", () => { st.groupProfiles = grpEl.checked; persistAndReload(); });
 })();
 </script>
 </body>

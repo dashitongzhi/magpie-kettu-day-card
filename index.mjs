@@ -235,6 +235,25 @@ export function findKettuDb(customPath) {
   return null;
 }
 
+function readMagpieCurrency() {
+  const home = homedir();
+  const candidates = [
+    join(home, ".config", "magpie", "settings.json"),
+    join(home, "Library", "Application Support", "magpie", "settings.json"),
+  ];
+  for (const p of candidates) {
+    try {
+      const s = JSON.parse(readFileSync(p, "utf8"));
+      let c = s?.currency;
+      if (c === "provider") c = s?.totalCurrency;
+      if (c === "cny" || c === "usd") return c;
+    } catch {
+      /* ignore */
+    }
+  }
+  return "usd";
+}
+
 function readFxRate() {
   const home = homedir();
   const candidates = [
@@ -622,6 +641,7 @@ export function queryKettuSpan({
   }
 
   const rate = readFxRate();
+  const resolvedCurrency = currency === "cny" ? "cny" : currency === "usd" ? "usd" : readMagpieCurrency();
   return {
     from: firstDate,
     date: endDate,
@@ -631,7 +651,7 @@ export function queryKettuSpan({
     ...(sortedAgents.length > 12 ? { moreAgents: sortedAgents.length - 12 } : {}),
     days,
     icons,
-    currency: currency === "cny" ? "cny" : "usd",
+    currency: resolvedCurrency,
     rate,
     zone,
     _meta: {
@@ -775,7 +795,7 @@ export async function start(options = {}) {
         const groupProfiles = u.searchParams.has("groupProfiles")
           ? u.searchParams.get("groupProfiles") !== "0" && u.searchParams.get("groupProfiles") !== "false"
           : options.groupProfiles !== false;
-        const currency = u.searchParams.get("currency") || "usd";
+        const currency = u.searchParams.get("currency") || "auto";
         const result = queryKettuSpan({
           dbPath: options.dbPath,
           date,
