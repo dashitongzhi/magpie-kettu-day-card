@@ -16,6 +16,7 @@
     qs.set("lang", theme.lang || "zh");
     qs.set("dark", theme.dark ? "1" : "0");
     if (theme.wall) qs.set("wall", "1");
+    qs.set("_t", String(Date.now()));
     // Pass initial theme tokens in the URL hash (never sent to server) so first paint
     // matches Magpie's exact background/text/card/pane colors with zero flash.
     const hash = `#theme=${encodeURIComponent(JSON.stringify(theme))}`;

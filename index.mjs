@@ -701,7 +701,7 @@ function serveStatic(res, relPath, port) {
   res.statusCode = 200;
   res.setHeader("Content-Type", MIME[ext] || "application/octet-stream");
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Cache-Control", ext === ".html" ? "no-store" : "no-cache");
   if (ext === ".html") {
     const own = `http://127.0.0.1:${port} http://localhost:${port}`;
     res.setHeader(
