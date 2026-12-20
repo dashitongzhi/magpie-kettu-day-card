@@ -252,22 +252,57 @@ function readFxRate() {
   return 0;
 }
 
+const DTF_CACHE = new Map();
+const DATE_HOUR_CACHE = new Map();
+
 function formatDateInZone(ms, tz) {
-  const d = new Date(ms);
-  try {
-    const parts = new Intl.DateTimeFormat("en-US", {
-      timeZone: tz || undefined,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).formatToParts(d);
-    const map = {};
-    for (const p of parts) map[p.type] = p.value;
-    return `${map.year}-${map.month}-${map.day}`;
-  } catch {
-    const p = (n) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  const key = tz || "";
+  const halfHour = Math.floor(ms / 1800000);
+  const cKey = `${key}|${halfHour}`;
+  const hit = DATE_HOUR_CACHE.get(cKey);
+  if (hit) return hit;
+
+  let dtf = DTF_CACHE.get(key);
+  if (!dtf) {
+    try {
+      dtf = new Intl.DateTimeFormat("en-CA", {
+        timeZone: tz || undefined,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      });
+    } catch {
+      dtf = null;
+    }
+    DTF_CACHE.set(key, dtf);
   }
+  const d = new Date(ms);
+  let out;
+  if (dtf) {
+    const parts = dtf.formatToParts(d);
+    let y = "", m = "", day = "";
+    for (const p of parts) {
+      if (p.type === "year") y = p.value;
+      else if (p.type === "month") m = p.value;
+      else if (p.type === "day") day = p.value;
+    }
+    out = `${y}-${m}-${day}`;
+  } else {
+    const p = (n) => String(n).padStart(2, "0");
+    out = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+  // Cache half-hour slot only when start and end of the slot fall on the same date (safe across midnight/DST).
+  if (dtf) {
+    const startMs = halfHour * 1800000;
+    const endMs = startMs + 1799999;
+    const sp = dtf.format(new Date(startMs));
+    const ep = dtf.format(new Date(endMs));
+    if (sp === ep && /^\d{4}-\d{2}-\d{2}$/.test(sp)) {
+      if (DATE_HOUR_CACHE.size > 50000) DATE_HOUR_CACHE.clear();
+      DATE_HOUR_CACHE.set(cKey, out);
+    }
+  }
+  return out;
 }
 
 function iconKeyForAgent(baseId) {
@@ -649,7 +684,7 @@ function readBody(req, maxBytes = 1024 * 1024) {
   });
 }
 
-function serveStatic(res, relPath) {
+function serveStatic(res, relPath, port) {
   const clean = normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, "");
   const full = resolve(PAGE_DIR, clean);
   if (!full.startsWith(PAGE_DIR + "/") && full !== PAGE_DIR) {
@@ -668,9 +703,10 @@ function serveStatic(res, relPath) {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Cache-Control", "no-cache");
   if (ext === ".html") {
+    const own = `http://127.0.0.1:${port} http://localhost:${port}`;
     res.setHeader(
       "Content-Security-Policy",
-      "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self' wails://localhost http://wails.localhost http://127.0.0.1:* http://localhost:*",
+      `default-src 'self' ${own} data: blob:; script-src 'self' ${own} 'unsafe-inline'; style-src 'self' ${own} 'unsafe-inline'; img-src 'self' ${own} data: blob:; font-src 'self' ${own} data:; connect-src 'self' ${own}; frame-ancestors 'self' wails://localhost http://wails.localhost http://127.0.0.1:* http://localhost:*`,
     );
   }
   res.end(readFileSync(full));
@@ -759,10 +795,10 @@ export async function start(options = {}) {
       return;
     }
     if (u.pathname === "/" || u.pathname === "/card.html") {
-      serveStatic(res, "card.html");
+      serveStatic(res, "card.html", port);
       return;
     }
-    serveStatic(res, u.pathname.slice(1));
+    serveStatic(res, u.pathname.slice(1), port);
   });
 
   await new Promise((resolve, reject) => {
