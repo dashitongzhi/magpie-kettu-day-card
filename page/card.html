@@ -5,27 +5,40 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kettu Day card</title>
 <script>
-// Minimal Magpie bridge adapter for when served directly from our local HTTP service
-// (either standalone or navigated to from page/boot.html). Keeps official page/app.js unchanged!
+// Native Magpie bridge adapter for when served from our local HTTP service inside
+// Magpie's sandboxed plugin frame. Because `boot.js` navigates the same `contentWindow`,
+// `parent.postMessage({ magpie: 1, ... }, "*")` talks directly to Magpie's outer window,
+// preserving exact theme tokens, dark/light mode, wallpaper transparency, options sync,
+// clipboard copy, and native PNG save — while keeping official page/app.js unchanged.
 (() => {
   if (globalThis.magpie) return;
-  const themeListeners = [];
-  const visListeners = [];
-  let theme = {
-    dark: typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches,
-    lang: navigator.language || "zh",
-    tokens: {},
-    wall: false,
-  };
-  let resolveReady;
-  const ready = new Promise((r) => { resolveReady = r; });
-  let optionsCache = {};
-  let pendingTheme = null;
-  let optsPromise = null;
 
-  function applyTheme(t) {
+  const qs = new URLSearchParams(location.search);
+  let initialTheme = null;
+  if (location.hash.startsWith("#theme=")) {
+    try {
+      initialTheme = JSON.parse(decodeURIComponent(location.hash.slice("#theme=".length)));
+    } catch {}
+  }
+
+  let theme = {
+    dark: initialTheme
+      ? !!initialTheme.dark
+      : qs.has("dark")
+        ? qs.get("dark") === "1"
+        : typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches,
+    lang: initialTheme?.lang || qs.get("lang") || navigator.language || "zh",
+    tokens: (initialTheme && typeof initialTheme.tokens === "object" && initialTheme.tokens) || {},
+    wall: initialTheme ? !!initialTheme.wall : qs.get("wall") === "1",
+  };
+
+  function paintTheme(t) {
     if (!t) return;
-    theme = { ...theme, ...t };
+    theme = {
+      ...theme,
+      ...t,
+      tokens: (t.tokens && typeof t.tokens === "object") ? t.tokens : theme.tokens,
+    };
     const root = document.documentElement;
     root.dataset.theme = theme.dark ? "dark" : "light";
     root.style.colorScheme = theme.dark ? "dark" : "light only";
@@ -34,35 +47,43 @@
     for (const [k, v] of Object.entries(theme.tokens || {})) {
       root.style.setProperty("--magpie-" + k, v);
     }
-    for (const fn of themeListeners) { try { fn(theme); } catch {} }
   }
 
-  // Forward requests to the outer sandboxed Magpie boot frame if embedded in Magpie
+  // Paint synchronously before first render to avoid any light/dark flash.
+  paintTheme(theme);
+
+  const themeListeners = [];
+  const visListeners = [];
   const hasParent = (() => { try { return window.parent && window.parent !== window; } catch { return false; } })();
-  let reqSeq = 0;
-  const pendingParent = new Map();
-  function askParent(method, params) {
+
+  let nextId = 0;
+  const waiting = new Map();
+  function callParent(method, params, timeoutMs = 4000) {
     if (!hasParent) return Promise.reject(new Error("no parent"));
-    const id = ++reqSeq;
+    const id = ++nextId;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { pendingParent.delete(id); reject(new Error("timeout")); }, 4000);
-      pendingParent.set(id, { resolve, reject, timer });
+      const timer = setTimeout(() => {
+        waiting.delete(id);
+        reject(new Error("timeout"));
+      }, timeoutMs);
+      waiting.set(id, { resolve, reject, timer });
       try {
-        window.parent.postMessage({ kettuCard: 1, id, method, params }, "*");
+        window.parent.postMessage({ magpie: 1, id, method, params }, "*");
       } catch (e) {
         clearTimeout(timer);
-        pendingParent.delete(id);
+        waiting.delete(id);
         reject(e);
       }
     });
   }
 
   addEventListener("message", (e) => {
+    if (e.source !== window.parent) return;
     const m = e.data;
-    if (!m || m.kettuCard !== 1) return;
+    if (!m || m.magpie !== 1) return;
     if (m.event === "theme") {
-      applyTheme(m.data);
-      if (resolveReady) { const r = resolveReady; resolveReady = null; r(theme); }
+      paintTheme(m.data);
+      for (const fn of themeListeners) { try { fn(theme); } catch {} }
       return;
     }
     if (m.event === "visibility") {
@@ -70,26 +91,16 @@
       for (const fn of visListeners) { try { fn(api.visible); } catch {} }
       return;
     }
-    if (m.id && pendingParent.has(m.id)) {
-      const p = pendingParent.get(m.id);
-      pendingParent.delete(m.id);
-      clearTimeout(p.timer);
-      if (m.error) p.reject(new Error(m.error));
-      else p.resolve(m.result);
+    const w = waiting.get(m.id);
+    if (!w) return;
+    waiting.delete(m.id);
+    clearTimeout(w.timer);
+    if (m.error) {
+      w.reject(Object.assign(new Error(m.error), typeof m.code === "string" ? { code: m.code } : {}));
+    } else {
+      w.resolve(m.result);
     }
   });
-
-  // Fallback theme for standalone viewing / fast startup
-  setTimeout(() => {
-    if (resolveReady) {
-      applyTheme(theme);
-      const r = resolveReady; resolveReady = null; r(theme);
-    }
-  }, 600);
-
-  if (hasParent) {
-    try { window.parent.postMessage({ kettuCard: 1, event: "hello" }, "*"); } catch {}
-  }
 
   const readJson = async (url) => {
     const r = await fetch(url, { cache: "no-store" });
@@ -97,15 +108,6 @@
     if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
     return data;
   };
-
-  function toDataUrl(blob) {
-    return new Promise((ok, no) => {
-      const r = new FileReader();
-      r.onload = () => ok(String(r.result));
-      r.onerror = () => no(r.error);
-      r.readAsDataURL(blob);
-    });
-  }
 
   async function saveViaBrowser(blob, name) {
     const url = URL.createObjectURL(blob);
@@ -119,32 +121,56 @@
     return { path: "" };
   }
 
+  // Match official day-card's default receipt backdrop ("grid") when unset.
+  const DEFAULT_CARD_OPTS = { bg: "grid", blur: 0, dim: 0, image: "", pad: 76 };
+
+  function applyCardPrefs(opts) {
+    if (!opts || typeof opts !== "object") return;
+    const st = globalThis.__kettuCardState;
+    if (!st) return;
+    if (typeof opts.source === "string" && opts.source) st.source = opts.source;
+    if (typeof opts.currency === "string" && opts.currency) st.currency = opts.currency;
+    if (typeof opts.groupProfiles === "boolean") st.groupProfiles = opts.groupProfiles;
+  }
+
+  let optionsCache = {};
   const api = {
     get theme() { return theme; },
-    set theme(v) { theme = v; },
-    ready,
+    set theme(v) { paintTheme(v); },
+    ready: null,
     visible: true,
     service: "",
     context: {},
     onTheme(fn) { themeListeners.push(fn); },
     onVisibility(fn) { visListeners.push(fn); },
     onAction() {},
-    busy() {},
+    busy(on) {
+      if (hasParent) {
+        try { window.parent.postMessage({ magpie: 1, method: "busy", params: { busy: !!on } }, "*"); } catch {}
+      }
+    },
     options: {
       async get() {
-        try {
-          if (hasParent) {
-            optionsCache = (await askParent("options.get")) || {};
-            return optionsCache;
-          }
-        } catch {}
-        try {
-          optionsCache = (await readJson("api/options")) || {};
-        } catch { optionsCache = {}; }
+        let got = null;
+        if (hasParent) {
+          try { got = await callParent("options.get"); } catch {}
+        }
+        if (!got || typeof got !== "object") {
+          try { got = await readJson("api/options"); } catch { got = {}; }
+        }
+        optionsCache = { ...DEFAULT_CARD_OPTS, ...(got || {}) };
+        applyCardPrefs(optionsCache);
+        if (typeof globalThis.__kettuSyncOptsUI === "function") globalThis.__kettuSyncOptsUI();
         return optionsCache;
       },
       async set(next) {
         optionsCache = { ...optionsCache, ...next };
+        if (hasParent) {
+          try {
+            const res = await callParent("options.set", { options: optionsCache });
+            if (res && typeof res === "object") optionsCache = { ...optionsCache, ...res };
+          } catch {}
+        }
         try {
           await fetch("api/options", {
             method: "POST",
@@ -152,72 +178,79 @@
             body: JSON.stringify(optionsCache),
           });
         } catch {}
-        if (hasParent) {
-          try { await askParent("options.set", optionsCache); } catch {}
-        }
         return optionsCache;
       },
     },
     async read(name, params = {}) {
       if (name === "usage:day") {
-        const qs = new URLSearchParams();
-        if (params.date) qs.set("date", params.date);
-        if (params.from) qs.set("from", params.from);
-        if (params.tz) qs.set("tz", params.tz);
-        const mode = globalThis.__kettuCardState?.source || "merged";
+        const q = new URLSearchParams();
+        if (params.date) q.set("date", params.date);
+        if (params.from) q.set("from", params.from);
+        if (params.tz) q.set("tz", params.tz);
+        const mode = globalThis.__kettuCardState?.source || "all";
         const group = globalThis.__kettuCardState?.groupProfiles ?? true;
         const cur = globalThis.__kettuCardState?.currency || "usd";
-        qs.set("source", mode);
-        qs.set("groupProfiles", group ? "1" : "0");
-        qs.set("currency", cur);
-        return await readJson(`api/day?${qs.toString()}`);
+        q.set("source", mode);
+        q.set("groupProfiles", group ? "1" : "0");
+        q.set("currency", cur);
+        return await readJson(`api/day?${q.toString()}`);
       }
-      if (hasParent) return await askParent("read", { name, params });
+      if (hasParent) return await callParent("read", { name, params }, 15000);
       throw new Error(`Unsupported read: ${name}`);
     },
     async copy(text) {
       if (hasParent) {
-        try { return await askParent("copy", { text }); } catch {}
+        try { return await callParent("text.copy", { text }); } catch {}
       }
       await navigator.clipboard.writeText(text);
       return { ok: true };
     },
     image: {
-      async copy(blob) {
+      async copy(png) {
         if (hasParent) {
-          try {
-            const dataUrl = await toDataUrl(blob);
-            return await askParent("image.copy", { dataUrl });
-          } catch {}
+          try { return await callParent("image.copy", { png }, 15000); } catch {}
         }
         if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
-          await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
           return { ok: true };
         }
         throw new Error("Clipboard image API unavailable");
       },
-      async save(blob, name) {
+      async save(png, name) {
         if (hasParent) {
-          try {
-            const dataUrl = await toDataUrl(blob);
-            return await askParent("image.save", { dataUrl, name });
-          } catch {}
+          try { return await callParent("image.save", { png, name }, 15000); } catch {}
         }
-        return await saveViaBrowser(blob, name);
+        return await saveViaBrowser(png, name);
       },
     },
   };
+
+  api.ready = hasParent
+    ? callParent("hello", undefined, 1500).then(({ context, service, visible, ...t }) => {
+        if (visible === false) api.visible = false;
+        api.context = context || {};
+        api.service = service || "";
+        paintTheme(t);
+        return theme;
+      }).catch(() => {
+        paintTheme(theme);
+        return theme;
+      })
+    : Promise.resolve(theme);
+
   globalThis.magpie = api;
 })();
 </script>
 <link rel="stylesheet" href="style.css">
 <style>
-  .kettu-bar { display: flex; align-items: center; gap: 6px; max-width: 760px; margin: 8px auto 0; flex-wrap: wrap; }
-  .kettu-bar .kettu-tag { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--pane); }
-  .kettu-bar .kettu-tag strong { color: var(--fg); font-weight: 600; }
-  .kettu-bar select { font: inherit; font-size: 12px; color: var(--fg); background: var(--pane); border: 1px solid var(--line); border-radius: 7px; padding: 3px 8px; }
-  .kettu-bar label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); padding: 3px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--pane); cursor: pointer; user-select: none; }
-  .kettu-bar input[type="checkbox"] { margin: 0; }
+  html[data-magpie-wall], html[data-magpie-wall] > body { background: transparent; }
+  .kettu-opts-wrap { position: relative; }
+  #kettu-opts-pop { position: absolute; z-index: 3; top: calc(100% + 4px); right: 0; width: 256px; padding: 12px; display: flex; flex-direction: column; gap: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, .18); transform-origin: top right; transition: opacity .16s cubic-bezier(.23, 1, .32, 1), transform .16s cubic-bezier(.23, 1, .32, 1); }
+  #kettu-opts-pop[hidden] { display: none; }
+  #kettu-opts-pop .opt-row { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  #kettu-opts-pop select { font: inherit; font-size: 12px; color: var(--fg); background: var(--pane); border: 1px solid var(--line); border-radius: 7px; padding: 4px 8px; width: 100%; }
+  #kettu-opts-pop label.opt-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg); cursor: pointer; user-select: none; }
+  #kettu-opts-pop input[type="checkbox"] { margin: 0; accent-color: var(--fg); }
 </style>
 <script src="fonts.js"></script>
 <script src="icons.js"></script>
@@ -256,22 +289,32 @@
     </div>
     <button type="button" id="copy" data-t="copy" disabled>Copy image</button>
     <button type="button" id="save" data-t="save" disabled>Save PNG</button>
+    <div class="kettu-opts-wrap">
+      <button type="button" class="step" id="kettu-opts-btn" aria-haspopup="dialog" aria-expanded="false" aria-label="Aggregation options" title="聚合设置" style="display:inline-flex;align-items:center;justify-content:center">
+        <svg viewBox="0 0 16 16" aria-hidden="true" style="stroke:none;fill:currentColor"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>
+      </button>
+      <div id="kettu-opts-pop" role="dialog" aria-label="Aggregation options" hidden>
+        <div class="opt-row">
+          <span>数据源（严格只读去重）</span>
+          <select id="kettu-source" aria-label="Usage data source">
+            <option value="all">全部用量（网关 + Kettu + 默认目录）</option>
+            <option value="kettu-dirs">仅 Kettu 隔离目录 (~/.kettu/agents/*)</option>
+            <option value="all-dirs">隔离目录 + 默认 CLI 目录</option>
+            <option value="merged">仅 Kettu usage.db（日志优先）</option>
+          </select>
+        </div>
+        <div class="opt-row">
+          <span>显示货币</span>
+          <select id="kettu-currency" aria-label="Currency">
+            <option value="usd">USD ($)</option>
+            <option value="cny">CNY (¥)</option>
+          </select>
+        </div>
+        <label class="opt-check"><input type="checkbox" id="kettu-group" checked> 合并多账号 (<code>~profile</code>)</label>
+      </div>
+    </div>
   </div>
 </header>
-<div class="kettu-bar">
-  <span class="kettu-tag"><strong>全量聚合</strong> 只读去重</span>
-  <select id="kettu-source" aria-label="Usage data source">
-    <option value="all">全部用量（网关 + Kettu + 默认目录）</option>
-    <option value="kettu-dirs">仅 Kettu 隔离目录 (~/.kettu/agents/*)</option>
-    <option value="all-dirs">隔离目录 + 默认 CLI 目录</option>
-    <option value="merged">仅 Kettu usage.db（日志优先）</option>
-  </select>
-  <select id="kettu-currency" aria-label="Currency">
-    <option value="usd">USD ($)</option>
-    <option value="cny">CNY (¥)</option>
-  </select>
-  <label><input type="checkbox" id="kettu-group" checked> 合并多账号 (<code>~profile</code>)</label>
-</div>
 <p class="status" id="status" role="status"></p>
 <main id="main"><canvas id="card"></canvas></main>
 <script>
@@ -286,17 +329,46 @@
   };
   globalThis.__kettuCardState = st;
 
+  const btn = document.getElementById("kettu-opts-btn");
+  const pop = document.getElementById("kettu-opts-pop");
   const srcEl = document.getElementById("kettu-source");
   const curEl = document.getElementById("kettu-currency");
   const grpEl = document.getElementById("kettu-group");
-  srcEl.value = st.source;
-  curEl.value = st.currency;
-  grpEl.checked = st.groupProfiles;
 
-  function persistAndReload() {
+  function syncUI() {
+    srcEl.value = st.source;
+    curEl.value = st.currency;
+    grpEl.checked = st.groupProfiles;
+  }
+  globalThis.__kettuSyncOptsUI = syncUI;
+  syncUI();
+
+  function closePop() {
+    pop.hidden = true;
+    btn.setAttribute("aria-expanded", "false");
+  }
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const opening = pop.hidden;
+    pop.hidden = !opening;
+    btn.setAttribute("aria-expanded", opening ? "true" : "false");
+  });
+  document.addEventListener("click", (e) => {
+    if (!pop.hidden && !pop.contains(e.target) && e.target !== btn) closePop();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !pop.hidden) closePop();
+  });
+
+  async function persistAndReload() {
     try { localStorage.setItem(key, JSON.stringify(st)); } catch {}
-    // Official app.js listens on #spans clicks and skips already-selected buttons;
-    // toggling via location.reload() is instantaneous because the local service caches scans (~12ms).
+    try {
+      await globalThis.magpie.options.set({
+        source: st.source,
+        currency: st.currency,
+        groupProfiles: st.groupProfiles,
+      });
+    } catch {}
     location.reload();
   }
   srcEl.addEventListener("change", () => { st.source = srcEl.value; persistAndReload(); });
