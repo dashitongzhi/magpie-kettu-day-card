@@ -5,3 +5,6 @@ https://ampcode.com/press-kit
 The logo is rendered in the receipt's ink without changing its proportions.
 Amp branding belongs to its respective owner and is not covered by this
 package's MIT license.
+
+This package is based on @magpie-community/page-day-card (MIT License):
+https://github.com/magpie-community/plugins/tree/main/packages/day-card
